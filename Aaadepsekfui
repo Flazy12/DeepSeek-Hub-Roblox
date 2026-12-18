@@ -1,0 +1,1588 @@
+ -- DeepSeek Hub — Rayfield Gen2 (Restored from backup + all fixes)
+-- Telegram: https://t.me/HaruNakamuraQ
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ================= Cleanup old GUIs from previous runs =================
+for _, parent in ipairs({game:GetService("CoreGui"), LocalPlayer:WaitForChild("PlayerGui")}) do
+    for _, name in ipairs({"LG_EspGui", "LG_HudGui", "LG_FovGui", "DS_EspGui", "DS_HudGui", "DS_FovGui"}) do
+        local old = parent:FindFirstChild(name)
+        if old then pcall(function() old:Destroy() end) end
+    end
+end
+
+-- ================= Rayfield Gen2 =================
+local Rayfield
+do
+    local ok, res = pcall(function()
+        return loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+    end)
+    if not ok or not res then
+        local ok2, res2 = pcall(function()
+            return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+        end)
+        if ok2 and res2 then Rayfield = res2 end
+    else
+        Rayfield = res
+    end
+    if not Rayfield then
+        warn("[DeepSeek] Rayfield load failed")
+        return
+    end
+end
+
+-- ================= Config =================
+local Config = {
+    -- ESP
+    ESP = true,
+    Chams = true,
+    Boxes = true,
+    Tracers = true,
+    TracerOrigin = "Bottom", -- Bottom / Center / Top
+    Skeleton = true,
+    Names = true,
+    Tags = true,
+    Distance = true,
+    HealthBar = true,
+    TeamCheck = false,
+    MaxDistance = 3000,
+    -- Colors
+    ColorBox = Color3.fromRGB(120, 190, 255),
+    ColorChams = Color3.fromRGB(120, 190, 255),
+    ColorTracer = Color3.fromRGB(120, 190, 255),
+    ColorName = Color3.fromRGB(255, 255, 255),
+    ColorDist = Color3.fromRGB(200, 200, 200),
+    ColorSkeleton = Color3.fromRGB(255, 255, 255),
+    -- Sizes
+    BoxThickness = 1.5,
+    TracerThickness = 1.5,
+    SkeletonThickness = 1.5,
+    TextSize = 13,
+    -- Movement
+    SpeedEnabled = false,
+    SpeedValue = 16,
+    JumpEnabled = false,
+    JumpValue = 50,
+    InfiniteJump = false,
+    Noclip = false,
+    Fly = false,
+    FlySpeed = 50,
+    GravityEnabled = false,
+    GravityValue = 196.2,
+    AntiVoid = false,
+    -- Visual
+    Fullbright = false,
+    FOVEnabled = false,
+    FOVValue = 70,
+    NoFog = false,
+    TimeEnabled = false,
+    TimeValue = 12,
+    HUD = true,
+    -- Aimbot
+    Aimbot = false,
+    AimbotMode = "Camera", -- Camera / Silent / Both
+    AimbotFOV = 100,
+    AimbotSmooth = 5,
+    AimbotPart = "Head",
+    ShowFOV = true,
+    SilentRemoteHook = true,
+    -- Wallbang
+    Wallbang = false,
+    WallbangHeight = 3,
+    WallbangTransparency = 0.75,
+    WallbangPlatformVisible = true,
+    -- Hitbox
+    HitboxEnabled = false,
+    HitboxSize = 6,
+    -- Item ESP & Farm
+    ItemESP = false,
+    ItemKeywords = {"ore", "coin", "gem", "diamond", "chest", "crystal", "ufo", "shard", "money", "gold", "claim"},
+    ColorItem = Color3.fromRGB(255, 200, 0),
+    AutoCollect = false,
+    AutoSell = false,
+    FarmInterval = 1,
+    -- Protection
+    AntiKick = false,
+    AntiAFK = false,
+    AntiFling = false,
+    Godmode = false,
+    -- UI
+    Theme = "Default",
+    Accent = Color3.fromRGB(120, 190, 255),
+    HudTransparency = 0.25,
+    HudTextSize = 12,
+    HudX = 10,
+    HudY = 10,
+    ShowGame = true,
+    ShowFPS = true,
+    ShowPing = true,
+    ShowTelegram = true,
+    OwnerGroupId = 0,
+}
+
+-- ================= GUI containers (IgnoreGuiInset = false!) =================
+local function makeGui(name, displayOrder)
+    local sg = Instance.new("ScreenGui")
+    sg.Name = name
+    sg.ResetOnSpawn = false
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.IgnoreGuiInset = false -- важно: совпадает с WorldToViewportPoint
+    sg.DisplayOrder = displayOrder or 1
+    local ok = pcall(function()
+        if gethui then
+            sg.Parent = gethui()
+        elseif syn and syn.protect_gui then
+            syn.protect_gui(sg)
+            sg.Parent = game:GetService("CoreGui")
+        end
+    end)
+    if not ok or not sg.Parent then
+        sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+    return sg
+end
+
+local EspGui = makeGui("DS_EspGui", 1)
+local HudGui = makeGui("DS_HudGui", 2)
+local FovGui = makeGui("DS_FovGui", 3)
+local MiscGui = makeGui("DS_MiscGui", 4)
+
+-- ================= Helpers: screen + Frame lines =================
+local function worldToScreen(pos)
+    local v, on = Camera:WorldToViewportPoint(pos)
+    if v.Z <= 0 then return Vector2.new(0, 0), false end
+    return Vector2.new(v.X, v.Y), on
+end
+
+local function createLineFrame(parent, color, thickness)
+    local f = Instance.new("Frame")
+    f.BackgroundColor3 = color
+    f.BorderSizePixel = 0
+    f.AnchorPoint = Vector2.new(0, 0.5)
+    f.Visible = false
+    f.Parent = parent
+    return f
+end
+
+local function setLineFrame(f, from, to, color, thickness)
+    if not f then return end
+    if not from or not to then
+        f.Visible = false
+        return
+    end
+    local dx = to.X - from.X
+    local dy = to.Y - from.Y
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 1 then
+        f.Visible = false
+        return
+    end
+    f.Position = UDim2.fromOffset(from.X, from.Y)
+    f.Size = UDim2.fromOffset(len, thickness or 1)
+    f.Rotation = math.deg(math.atan2(dy, dx))
+    f.BackgroundColor3 = color
+    f.Visible = true
+end
+
+-- ================= ESP data =================
+local espData = {}
+
+local function createEspFor(player)
+    if player == LocalPlayer or espData[player] then return end
+    local data = {}
+
+    -- Highlight (Chams)
+    local hl = Instance.new("Highlight")
+    hl.FillColor = Config.ColorChams
+    hl.FillTransparency = 0.6
+    hl.OutlineColor = Config.ColorChams
+    hl.OutlineTransparency = 0
+    hl.Enabled = false
+    hl.Parent = EspGui
+    data.Highlight = hl
+
+    -- Box
+    local box = Instance.new("Frame")
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.Parent = EspGui
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Config.ColorBox
+    stroke.Thickness = Config.BoxThickness
+    stroke.Parent = box
+    data.Box = box
+    data.BoxStroke = stroke
+
+    -- Name
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.TextSize = Config.TextSize
+    nameLabel.TextColor3 = Config.ColorName
+    nameLabel.TextStrokeTransparency = 0.4
+    nameLabel.AnchorPoint = Vector2.new(0.5, 1)
+    nameLabel.Size = UDim2.new(0, 220, 0, 16)
+    nameLabel.Visible = false
+    nameLabel.Parent = EspGui
+    data.NameLabel = nameLabel
+
+    -- Tag
+    local tagLabel = Instance.new("TextLabel")
+    tagLabel.BackgroundTransparency = 1
+    tagLabel.Font = Enum.Font.GothamBold
+    tagLabel.TextSize = Config.TextSize - 2
+    tagLabel.TextStrokeTransparency = 0.4
+    tagLabel.AnchorPoint = Vector2.new(0.5, 1)
+    tagLabel.Size = UDim2.new(0, 220, 0, 14)
+    tagLabel.Visible = false
+    tagLabel.Parent = EspGui
+    data.TagLabel = tagLabel
+
+    -- Distance
+    local distLabel = Instance.new("TextLabel")
+    distLabel.BackgroundTransparency = 1
+    distLabel.Font = Enum.Font.GothamMedium
+    distLabel.TextSize = Config.TextSize - 1
+    distLabel.TextColor3 = Config.ColorDist
+    distLabel.TextStrokeTransparency = 0.4
+    distLabel.AnchorPoint = Vector2.new(0.5, 0)
+    distLabel.Size = UDim2.new(0, 100, 0, 14)
+    distLabel.Visible = false
+    distLabel.Parent = EspGui
+    data.DistLabel = distLabel
+
+    -- Health
+    local hpBg = Instance.new("Frame")
+    hpBg.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    hpBg.BorderSizePixel = 0
+    hpBg.Visible = false
+    hpBg.Parent = EspGui
+    local hpFill = Instance.new("Frame")
+    hpFill.BackgroundColor3 = Color3.fromRGB(80, 255, 120)
+    hpFill.BorderSizePixel = 0
+    hpFill.AnchorPoint = Vector2.new(0, 1)
+    hpFill.Position = UDim2.new(0, 0, 1, 0)
+    hpFill.Parent = hpBg
+    data.HpBg = hpBg
+    data.HpFill = hpFill
+
+    -- Tracer & Skeleton Frames (no Drawing!)
+    data.TracerFrame = createLineFrame(EspGui, Config.ColorTracer, Config.TracerThickness)
+    data.SkeletonFrames = {}
+
+    espData[player] = data
+end
+
+local function hideEspVisuals(data)
+    data.Box.Visible = false
+    data.NameLabel.Visible = false
+    data.TagLabel.Visible = false
+    data.DistLabel.Visible = false
+    data.HpBg.Visible = false
+    if data.TracerFrame then data.TracerFrame.Visible = false end
+    if data.SkeletonFrames then
+        for _, f in ipairs(data.SkeletonFrames) do f.Visible = false end
+    end
+end
+
+local function destroyEsp(data)
+    for _, obj in pairs(data) do
+        if typeof(obj) == "Instance" then
+            pcall(function() obj:Destroy() end)
+        elseif typeof(obj) == "table" then
+            for _, f in ipairs(obj) do
+                if typeof(f) == "Instance" then pcall(function() f:Destroy() end) end
+            end
+        end
+    end
+end
+
+local function resolveTag(player)
+    if game.CreatorId > 0 and player.UserId == game.CreatorId then
+        return "Owner", Color3.fromRGB(255, 80, 80)
+    end
+    local tag, color
+    if Config.OwnerGroupId > 0 then
+        pcall(function()
+            if player:GetRankInGroup(Config.OwnerGroupId) >= 255 then
+                tag, color = "Owner", Color3.fromRGB(255, 80, 80)
+            end
+        end)
+    end
+    if not tag then
+        pcall(function()
+            if LocalPlayer:IsFriendsWith(player.UserId) then
+                tag, color = "Friend", Color3.fromRGB(80, 200, 255)
+            end
+        end)
+    end
+    return tag, color
+end
+
+local R15Map = {
+    {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+    {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
+    {"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
+    {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
+    {"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"},
+}
+local R6Map = {
+    {"Head", "Torso"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"},
+    {"Torso", "Left Leg"}, {"Torso", "Right Leg"},
+}
+
+local function updateEsp()
+    local cam = Camera
+    if not cam then return end
+    local vp = cam.ViewportSize
+    local camPos = cam.CFrame.Position
+
+    for player, data in pairs(espData) do
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+
+        local valid = char and hum and hum.Health > 0 and root
+        if valid and Config.TeamCheck and player.Team and LocalPlayer.Team and player.Team == LocalPlayer.Team then
+            valid = false
+        end
+        local dist = 0
+        if valid then
+            dist = (camPos - root.Position).Magnitude
+            if dist > Config.MaxDistance then valid = false end
+        end
+
+        if not valid then
+            data.Highlight.Enabled = false
+            hideEspVisuals(data)
+        else
+            -- Chams independent from ESP
+            data.Highlight.Adornee = char
+            data.Highlight.Enabled = Config.Chams
+            if Config.Chams then
+                data.Highlight.FillColor = Config.ColorChams
+                data.Highlight.OutlineColor = Config.ColorChams
+            end
+
+            if Config.ESP then
+                local cf, size = char:GetBoundingBox()
+                local topWorld = cf.Position + Vector3.new(0, size.Y * 0.5, 0)
+                local botWorld = cf.Position - Vector3.new(0, size.Y * 0.5, 0)
+                local topV, topOn = worldToScreen(topWorld)
+                local botV, botOn = worldToScreen(botWorld)
+
+                -- fallback по голове/руту, если bbox дал NaN/off
+                if not (topOn or botOn) then
+                    local head = char:FindFirstChild("Head", true) or root
+                    local hv, hon = worldToScreen(head.Position)
+                    local fv, fon = worldToScreen(root.Position - Vector3.new(0, 3.2, 0))
+                    if hon or fon then
+                        topV, botV, topOn, botOn = hv, fv, hon, fon
+                    end
+                end
+
+                if topOn or botOn then
+                    local topY = math.min(topV.Y, botV.Y)
+                    local botY = math.max(topV.Y, botV.Y)
+                    local height = math.max(botY - topY, 8)
+                    local width = height * 0.55
+                    local centerX = (topV.X + botV.X) * 0.5
+                    local boxX = centerX - width * 0.5
+
+                    -- Box
+                    if Config.Boxes then
+                        data.Box.Position = UDim2.fromOffset(boxX, topY)
+                        data.Box.Size = UDim2.fromOffset(width, height)
+                        data.Box.Visible = true
+                        data.BoxStroke.Color = Config.ColorBox
+                        data.BoxStroke.Thickness = Config.BoxThickness
+                    else
+                        data.Box.Visible = false
+                    end
+
+                    -- Name
+                    if Config.Names then
+                        data.NameLabel.Text = player.Name
+                        data.NameLabel.TextSize = Config.TextSize
+                        data.NameLabel.TextColor3 = Config.ColorName
+                        data.NameLabel.Position = UDim2.new(0, centerX, 0, topY - 2)
+                        data.NameLabel.Visible = true
+                    else
+                        data.NameLabel.Visible = false
+                    end
+
+                    -- Tag
+                    local tag, tagColor = resolveTag(player)
+                    if Config.Tags and tag then
+                        data.TagLabel.Text = "[" .. tag .. "]"
+                        data.TagLabel.TextColor3 = tagColor
+                        data.TagLabel.TextSize = Config.TextSize - 2
+                        data.TagLabel.Position = UDim2.new(0, centerX, 0, topY - 18)
+                        data.TagLabel.Visible = true
+                    else
+                        data.TagLabel.Visible = false
+                    end
+
+                    -- Distance
+                    if Config.Distance then
+                        data.DistLabel.Text = math.floor(dist) .. "m"
+                        data.DistLabel.TextSize = Config.TextSize - 1
+                        data.DistLabel.TextColor3 = Config.ColorDist
+                        data.DistLabel.Position = UDim2.new(0, centerX, 0, botY + 2)
+                        data.DistLabel.Visible = true
+                    else
+                        data.DistLabel.Visible = false
+                    end
+
+                    -- Health
+                    if Config.HealthBar then
+                        local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                        data.HpBg.Position = UDim2.fromOffset(boxX - 6, topY)
+                        data.HpBg.Size = UDim2.fromOffset(3, height)
+                        data.HpBg.Visible = true
+                        data.HpFill.Size = UDim2.new(1, 0, hp, 0)
+                        data.HpFill.BackgroundColor3 = Color3.fromRGB(
+                            math.floor(255 * (1 - hp) + 60),
+                            math.floor(255 * hp + 60),
+                            100
+                        )
+                    else
+                        data.HpBg.Visible = false
+                    end
+
+                    -- Tracer (Frame-based, accurate)
+                    if Config.Tracers then
+                        local fromPos
+                        if Config.TracerOrigin == "Top" then
+                            fromPos = Vector2.new(vp.X * 0.5, 0)
+                        elseif Config.TracerOrigin == "Center" then
+                            fromPos = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+                        else
+                            fromPos = Vector2.new(vp.X * 0.5, vp.Y)
+                        end
+                        local toPos = Vector2.new(centerX, topY)
+                        setLineFrame(data.TracerFrame, fromPos, toPos, Config.ColorTracer, Config.TracerThickness)
+                    elseif data.TracerFrame then
+                        data.TracerFrame.Visible = false
+                    end
+
+                    -- Skeleton (Frame-based)
+                    if Config.Skeleton then
+                        local rigMap = (hum.RigType == Enum.HumanoidRigType.R15) and R15Map or R6Map
+                        for i, pair in ipairs(rigMap) do
+                            local f = data.SkeletonFrames[i]
+                            if not f then
+                                f = createLineFrame(EspGui, Config.ColorSkeleton, Config.SkeletonThickness)
+                                data.SkeletonFrames[i] = f
+                            end
+                            local a = char:FindFirstChild(pair[1], true)
+                            local b = char:FindFirstChild(pair[2], true)
+                            if a and b then
+                                local pa, paOn = worldToScreen(a.Position)
+                                local pb, pbOn = worldToScreen(b.Position)
+                                if paOn and pbOn then
+                                    setLineFrame(f, pa, pb, Config.ColorSkeleton, Config.SkeletonThickness)
+                                else
+                                    f.Visible = false
+                                end
+                            else
+                                f.Visible = false
+                            end
+                        end
+                    else
+                        for _, f in ipairs(data.SkeletonFrames) do f.Visible = false end
+                    end
+                else
+                    hideEspVisuals(data)
+                end
+            else
+                hideEspVisuals(data)
+            end
+        end
+    end
+end
+
+-- ================= HUD =================
+local hud = Instance.new("Frame")
+hud.Size = UDim2.new(0, 190, 0, 82)
+hud.Position = UDim2.fromOffset(Config.HudX, Config.HudY)
+hud.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+hud.BackgroundTransparency = Config.HudTransparency
+hud.BorderSizePixel = 0
+hud.Parent = HudGui
+local hc = Instance.new("UICorner"); hc.CornerRadius = UDim.new(0, 12); hc.Parent = hud
+local hs = Instance.new("UIStroke"); hs.Color = Color3.new(1,1,1); hs.Transparency = 0.8; hs.Thickness = 1; hs.Parent = hud
+
+local GameLabel = Instance.new("TextLabel")
+GameLabel.Size = UDim2.new(1, -16, 0, 18)
+GameLabel.Position = UDim2.new(0, 10, 0, 6)
+GameLabel.BackgroundTransparency = 1
+GameLabel.TextColor3 = Config.Accent
+GameLabel.Font = Enum.Font.GothamBold
+GameLabel.TextSize = Config.HudTextSize
+GameLabel.TextXAlignment = Enum.TextXAlignment.Left
+GameLabel.Text = "Game: " .. string.sub(tostring(game:GetAttribute("GameName") or game.Name), 1, 18)
+GameLabel.Parent = hud
+
+local FPSLabel = Instance.new("TextLabel")
+FPSLabel.Size = UDim2.new(1, -16, 0, 16)
+FPSLabel.Position = UDim2.new(0, 10, 0, 24)
+FPSLabel.BackgroundTransparency = 1
+FPSLabel.TextColor3 = Color3.new(1,1,1)
+FPSLabel.Font = Enum.Font.Gotham
+FPSLabel.TextSize = Config.HudTextSize
+FPSLabel.TextXAlignment = Enum.TextXAlignment.Left
+FPSLabel.Text = "FPS: --"
+FPSLabel.Parent = hud
+
+local PingLabel = Instance.new("TextLabel")
+PingLabel.Size = UDim2.new(1, -16, 0, 16)
+PingLabel.Position = UDim2.new(0, 10, 0, 42)
+PingLabel.BackgroundTransparency = 1
+PingLabel.TextColor3 = Color3.new(1,1,1)
+PingLabel.Font = Enum.Font.Gotham
+PingLabel.TextSize = Config.HudTextSize
+PingLabel.TextXAlignment = Enum.TextXAlignment.Left
+PingLabel.Text = "Ping: -- ms"
+PingLabel.Parent = hud
+
+local TGButton = Instance.new("TextButton")
+TGButton.Size = UDim2.new(1, -16, 0, 16)
+TGButton.Position = UDim2.new(0, 10, 0, 60)
+TGButton.BackgroundTransparency = 1
+TGButton.TextColor3 = Config.Accent
+TGButton.Font = Enum.Font.GothamBold
+TGButton.TextSize = Config.HudTextSize - 2
+TGButton.TextXAlignment = Enum.TextXAlignment.Left
+TGButton.Text = "TG: t.me/HaruNakamuraQ"
+TGButton.Parent = hud
+TGButton.MouseButton1Click:Connect(function()
+    pcall(function() setclipboard("https://t.me/HaruNakamuraQ") end)
+    pcall(function()
+        Rayfield:Notify({ Title = "Telegram", Content = "Copied: t.me/HaruNakamuraQ", Duration = 3 })
+    end)
+end)
+
+-- FOV circle
+local fovCircle = Instance.new("Frame")
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+fovCircle.Size = UDim2.fromOffset(Config.AimbotFOV * 2, Config.AimbotFOV * 2)
+fovCircle.Visible = false
+fovCircle.Parent = FovGui
+local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(1, 0); fc.Parent = fovCircle
+local fs = Instance.new("UIStroke"); fs.Color = Config.Accent; fs.Thickness = 2; fs.Transparency = 0.3; fs.Parent = fovCircle
+
+-- Fly mobile buttons (appear only when Fly is ON)
+local flyVertical = 0
+local flyUpBtn, flyDownBtn
+do
+    flyUpBtn = Instance.new("TextButton")
+    flyUpBtn.Size = UDim2.new(0, 52, 0, 52)
+    flyUpBtn.Position = UDim2.new(1, -120, 0.50, 0)
+    flyUpBtn.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+    flyUpBtn.BackgroundTransparency = 0.25
+    flyUpBtn.Text = "▲"
+    flyUpBtn.TextColor3 = Config.Accent
+    flyUpBtn.TextSize = 20
+    flyUpBtn.Font = Enum.Font.GothamBold
+    flyUpBtn.BorderSizePixel = 0
+    flyUpBtn.Visible = false
+    flyUpBtn.Parent = MiscGui
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1,0); c.Parent = flyUpBtn
+    flyUpBtn.InputBegan:Connect(function(io)
+        if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
+            flyVertical = 1
+        end
+    end)
+    flyUpBtn.InputEnded:Connect(function(io)
+        if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
+            if flyVertical == 1 then flyVertical = 0 end
+        end
+    end)
+
+    flyDownBtn = Instance.new("TextButton")
+    flyDownBtn.Size = UDim2.new(0, 52, 0, 52)
+    flyDownBtn.Position = UDim2.new(1, -120, 0.64, 0)
+    flyDownBtn.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+    flyDownBtn.BackgroundTransparency = 0.25
+    flyDownBtn.Text = "▼"
+    flyDownBtn.TextColor3 = Config.Accent
+    flyDownBtn.TextSize = 20
+    flyDownBtn.Font = Enum.Font.GothamBold
+    flyDownBtn.BorderSizePixel = 0
+    flyDownBtn.Visible = false
+    flyDownBtn.Parent = MiscGui
+    local c2 = Instance.new("UICorner"); c2.CornerRadius = UDim.new(1,0); c2.Parent = flyDownBtn
+    flyDownBtn.InputBegan:Connect(function(io)
+        if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
+            flyVertical = -1
+        end
+    end)
+    flyDownBtn.InputEnded:Connect(function(io)
+        if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
+            if flyVertical == -1 then flyVertical = 0 end
+        end
+    end)
+end
+
+-- ================= Protection helpers =================
+local function hookKick()
+    local ok, res = pcall(function()
+        if hookmetamethod and getrawmetatable and setreadonly then
+            local mt = getrawmetatable(game)
+            local oldNamecall = mt.__namecall
+            setreadonly(mt, false)
+            mt.__namecall = newcclosure(function(self, ...)
+                local method = getnamecallmethod()
+                if self == LocalPlayer and (method == "Kick" or method == "kick") then
+                    return nil
+                end
+                return oldNamecall(self, ...)
+            end)
+            setreadonly(mt, true)
+            return true
+        end
+        return false
+    end)
+    return ok and res == true
+end
+
+local function disableScripts(keywords)
+    local count = 0
+    pcall(function()
+        for _, s in ipairs(LocalPlayer.PlayerScripts:GetDescendants()) do
+            if s:IsA("LocalScript") and not s.Disabled then
+                local n = string.lower(s.Name)
+                for _, kw in ipairs(keywords) do
+                    if string.find(n, kw, 1, true) then
+                        s.Disabled = true
+                        count += 1
+                        break
+                    end
+                end
+            end
+        end
+    end)
+    return count
+end
+
+-- ================= Movement / Visual helpers =================
+local origLighting = {
+    Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    Brightness = Lighting.Brightness,
+    FogEnd = Lighting.FogEnd,
+    ClockTime = Lighting.ClockTime,
+    Gravity = workspace.Gravity,
+}
+
+local function applyFullbright(on)
+    if on then
+        Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+        Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+        Lighting.Brightness = 2
+        Lighting.FogEnd = 100000
+    else
+        Lighting.Ambient = origLighting.Ambient
+        Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
+        Lighting.Brightness = origLighting.Brightness
+        Lighting.FogEnd = origLighting.FogEnd
+    end
+end
+
+local function applyNoFog(on)
+    if on then
+        Lighting.FogEnd = 100000
+    else
+        Lighting.FogEnd = origLighting.FogEnd
+    end
+end
+
+local function applyTime()
+    if Config.TimeEnabled then
+        Lighting.ClockTime = Config.TimeValue
+    else
+        Lighting.ClockTime = origLighting.ClockTime
+    end
+end
+
+local function applyGravity()
+    if Config.GravityEnabled then
+        workspace.Gravity = Config.GravityValue
+    else
+        workspace.Gravity = origLighting.Gravity
+    end
+end
+
+local function getHumanoid()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function applySpeed()
+    local hum = getHumanoid()
+    if hum then
+        hum.WalkSpeed = Config.SpeedEnabled and Config.SpeedValue or 16
+    end
+end
+
+local function applyJump()
+    local hum = getHumanoid()
+    if hum then
+        hum.UseJumpPower = true
+        hum.JumpPower = Config.JumpEnabled and Config.JumpValue or 50
+    end
+end
+
+local function applyNoclip()
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            part.CanCollide = not Config.Noclip
+        end
+    end
+end
+
+local function applyFOV()
+    local cam = Camera
+    if cam then
+        cam.FieldOfView = Config.FOVEnabled and Config.FOVValue or 70
+    end
+end
+
+-- Fly
+local flyBV, flyBG
+local function setFly(on)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    if on then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.PlatformStand = true end
+        if flyBV then flyBV:Destroy() end
+        if flyBG then flyBG:Destroy() end
+        flyBV = Instance.new("BodyVelocity")
+        flyBV.Name = "DS_FlyBV"
+        flyBV.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+        flyBV.Velocity = Vector3.zero
+        flyBV.Parent = root
+        flyBG = Instance.new("BodyGyro")
+        flyBG.Name = "DS_FlyBG"
+        flyBG.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+        flyBG.P = 10000
+        flyBG.Parent = root
+        if flyUpBtn then flyUpBtn.Visible = true end
+        if flyDownBtn then flyDownBtn.Visible = true end
+    else
+        if flyBV then flyBV:Destroy(); flyBV = nil end
+        if flyBG then flyBG:Destroy(); flyBG = nil end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.PlatformStand = false end
+        if flyUpBtn then flyUpBtn.Visible = false end
+        if flyDownBtn then flyDownBtn.Visible = false end
+        flyVertical = 0
+    end
+end
+
+-- Infinite Jump
+UserInputService.JumpRequest:Connect(function()
+    if Config.InfiniteJump then
+        local hum = getHumanoid()
+        if hum then
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end
+end)
+
+-- Anti-AFK
+local antiAFKStarted = false
+local function startAntiAFK()
+    if antiAFKStarted then return end
+    antiAFKStarted = true
+    task.spawn(function()
+        while Config.AntiAFK do
+            task.wait(60)
+            pcall(function()
+                local vu = game:GetService("VirtualUser")
+                vu:CaptureController()
+                vu:ClickButton2(Vector2.new())
+            end)
+        end
+        antiAFKStarted = false
+    end)
+end
+
+-- Anti-Kick
+local antiKickStarted = false
+local function startAntiKick()
+    if antiKickStarted then return end
+    antiKickStarted = true
+    task.spawn(function()
+        while Config.AntiKick do
+            pcall(function()
+                if not LocalPlayer.Character then
+                    LocalPlayer:LoadCharacter()
+                end
+            end)
+            task.wait(1)
+        end
+        antiKickStarted = false
+    end)
+end
+
+-- Godmode loop
+task.spawn(function()
+    while true do
+        if Config.Godmode then
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then
+                hum.MaxHealth = math.huge
+                hum.Health = math.huge
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Anti-Fling loop
+task.spawn(function()
+    while true do
+        if Config.AntiFling and not Config.Fly then
+            local char = LocalPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if root then
+                for _, v in ipairs(root:GetChildren()) do
+                    if (v:IsA("BodyVelocity") or v:IsA("BodyAngularVelocity") or v:IsA("BodyForce") or v:IsA("BodyThrust"))
+                        and v.Name ~= "DS_FlyBV" and v.Name ~= "DS_FlyBG" and v ~= flyBV and v ~= flyBG then
+                        pcall(function() v:Destroy() end)
+                    end
+                end
+            end
+        end
+        task.wait(0.3)
+    end
+end)
+
+-- Anti-Void loop
+task.spawn(function()
+    while true do
+        if Config.AntiVoid then
+            local char = LocalPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if root and root.Position.Y < -50 then
+                root.CFrame = CFrame.new(0, 50, 0)
+                root.Velocity = Vector3.zero
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Teleport / Spectate
+local function teleportTo(player)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local targetChar = player.Character
+    local targetRoot = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+    if root and targetRoot then
+        root.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 3)
+    end
+end
+
+local function spectate(player)
+    local cam = Camera
+    if player and player.Character then
+        local hum = player.Character:FindFirstChildOfClass("Humanoid")
+        if hum then cam.CameraSubject = hum end
+    end
+end
+
+local function stopSpectate()
+    local cam = Camera
+    local char = LocalPlayer.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then cam.CameraSubject = hum end
+    end
+end
+
+-- ================= Wallbang =================
+local wallbangPlatform = nil
+local wallbangSaved = {}
+local wallbangRunning = false
+
+local function restoreWallbang()
+    wallbangRunning = false
+    for part, props in pairs(wallbangSaved) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = props.CanCollide
+                part.Transparency = props.Transparency
+                part.Material = props.Material
+            end)
+        end
+    end
+    wallbangSaved = {}
+    if wallbangPlatform then
+        wallbangPlatform:Destroy()
+        wallbangPlatform = nil
+    end
+end
+
+local function applyWallbang(on)
+    if on then
+        if wallbangRunning then return end
+        wallbangRunning = true
+        wallbangSaved = {}
+        task.spawn(function()
+            local parts = workspace:GetDescendants()
+            local count = 0
+            for _, part in ipairs(parts) do
+                if not wallbangRunning then break end
+                if part:IsA("BasePart") and not part:IsDescendantOf(LocalPlayer.Character) and part.Name ~= "DS_WallbangPlatform" then
+                    local parentModel = part:FindFirstAncestorOfClass("Model")
+                    local isCharPart = parentModel and parentModel:FindFirstChildOfClass("Humanoid") ~= nil
+                    if not isCharPart then
+                        wallbangSaved[part] = {
+                            CanCollide = part.CanCollide,
+                            Transparency = part.Transparency,
+                            Material = part.Material,
+                        }
+                        pcall(function()
+                            part.CanCollide = false
+                            part.Transparency = Config.WallbangTransparency
+                            part.Material = Enum.Material.SmoothPlastic
+                        end)
+                        count += 1
+                        if count % 300 == 0 then task.wait() end
+                    end
+                end
+            end
+            if not wallbangRunning then return end
+            local char = LocalPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if root then
+                wallbangPlatform = Instance.new("Part")
+                wallbangPlatform.Size = Vector3.new(3000, 2, 3000)
+                wallbangPlatform.Position = root.Position - Vector3.new(0, Config.WallbangHeight, 0)
+                wallbangPlatform.Anchored = true
+                wallbangPlatform.CanCollide = true
+                wallbangPlatform.Transparency = Config.WallbangPlatformVisible and 0.4 or 1
+                wallbangPlatform.Color = Config.Accent
+                wallbangPlatform.Material = Enum.Material.Neon
+                wallbangPlatform.Name = "DS_WallbangPlatform"
+                wallbangPlatform.Parent = workspace
+            end
+        end)
+    else
+        restoreWallbang()
+    end
+end
+
+local function updateWallbangPlatform()
+    if not Config.Wallbang or not wallbangPlatform then return end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then
+        wallbangPlatform.Position = root.Position - Vector3.new(0, Config.WallbangHeight, 0)
+        wallbangPlatform.Transparency = Config.WallbangPlatformVisible and 0.4 or 1
+        wallbangPlatform.Color = Config.Accent
+    end
+end
+
+-- ================= Hitbox Expander =================
+local origSizes = {}
+local function updateHitboxLoop()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local root = player.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                if Config.HitboxEnabled then
+                    if not origSizes[root] then origSizes[root] = root.Size end
+                    root.Size = Vector3.new(Config.HitboxSize, Config.HitboxSize, Config.HitboxSize)
+                    root.Transparency = 0.5
+                    root.CanCollide = false
+                else
+                    if origSizes[root] then
+                        root.Size = origSizes[root]
+                        root.Transparency = 1
+                        root.CanCollide = false
+                        origSizes[root] = nil
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ================= Item ESP + Auto Farm =================
+local itemHighlights = {}
+local function updateItemESP()
+    if not Config.ItemESP then
+        for _, hl in pairs(itemHighlights) do pcall(function() hl:Destroy() end) end
+        itemHighlights = {}
+        return
+    end
+    for obj, hl in pairs(itemHighlights) do
+        if not obj or not obj.Parent then
+            pcall(function() hl:Destroy() end)
+            itemHighlights[obj] = nil
+        end
+    end
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("BasePart") or obj:IsA("Model") then
+            local name = string.lower(obj.Name)
+            for _, kw in ipairs(Config.ItemKeywords) do
+                if string.find(name, kw, 1, true) then
+                    if not itemHighlights[obj] then
+                        local hl = Instance.new("Highlight")
+                        hl.Adornee = obj
+                        hl.FillColor = Config.ColorItem
+                        hl.OutlineColor = Config.ColorItem
+                        hl.FillTransparency = 0.5
+                        hl.Parent = EspGui
+                        itemHighlights[obj] = hl
+                    else
+                        itemHighlights[obj].FillColor = Config.ColorItem
+                        itemHighlights[obj].OutlineColor = Config.ColorItem
+                    end
+                    break
+                end
+            end
+        end
+    end
+end
+
+local collectRemotes = {}
+local sellRemotes = {}
+local function refreshFarmRemotes()
+    collectRemotes = {}
+    sellRemotes = {}
+    local collectKW = {"collect", "mine", "claim", "pickup", "harvest", "ore", "grab"}
+    local sellKW = {"sell", "shop", "cash"}
+    for _, obj in ipairs(game:GetDescendants()) do
+        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+            local n = string.lower(obj.Name)
+            for _, kw in ipairs(collectKW) do
+                if string.find(n, kw, 1, true) then
+                    table.insert(collectRemotes, obj)
+                    break
+                end
+            end
+            for _, kw in ipairs(sellKW) do
+                if string.find(n, kw, 1, true) then
+                    table.insert(sellRemotes, obj)
+                    break
+                end
+            end
+        end
+    end
+end
+task.spawn(refreshFarmRemotes)
+
+task.spawn(function()
+    while true do
+        if Config.AutoCollect then
+            for _, r in ipairs(collectRemotes) do
+                pcall(function()
+                    if r:IsA("RemoteEvent") then r:FireServer()
+                    elseif r:IsA("RemoteFunction") then r:InvokeServer() end
+                end)
+            end
+        end
+        if Config.AutoSell then
+            for _, r in ipairs(sellRemotes) do
+                pcall(function()
+                    if r:IsA("RemoteEvent") then r:FireServer()
+                    elseif r:IsA("RemoteFunction") then r:InvokeServer() end
+                end)
+            end
+        end
+        task.wait(Config.FarmInterval)
+    end
+end)
+
+-- ================= Aimbot / Silent Aim =================
+local silentTarget = nil
+
+local function getAimbotTarget()
+    local cam = Camera
+    if not cam then return nil end
+    local center = cam.ViewportSize / 2
+    local best, bestDist = nil, math.huge
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local char = player.Character
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                if Config.TeamCheck and player.Team and LocalPlayer.Team and player.Team == LocalPlayer.Team then
+                    continue
+                end
+                local part = char:FindFirstChild(Config.AimbotPart, true) or char:FindFirstChild("Head", true)
+                if part then
+                    local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                        if dist <= Config.AimbotFOV and dist < bestDist then
+                            best = part
+                            bestDist = dist
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Silent Aim Hook (Raycast + Remotes)
+if hookmetamethod and getrawmetatable and setreadonly then
+    local mt = getrawmetatable(game)
+    local oldNamecall = mt.__namecall
+    setreadonly(mt, false)
+    mt.__namecall = newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        local active = Config.Aimbot and (Config.AimbotMode == "Silent" or Config.AimbotMode == "Both") and silentTarget
+        if active then
+            local args = {...}
+            if method == "Raycast" then
+                local origin, direction = args[1], args[2]
+                if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
+                    local camPos = Camera.CFrame.Position
+                    if (origin - camPos).Magnitude < 100 then
+                        args[2] = (silentTarget.Position - origin).Unit * direction.Magnitude
+                        return oldNamecall(self, table.unpack(args))
+                    end
+                end
+            elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+                local ray = args[1]
+                if typeof(ray) == "Ray" then
+                    local camPos = Camera.CFrame.Position
+                    if (ray.Origin - camPos).Magnitude < 100 then
+                        args[1] = Ray.new(ray.Origin, (silentTarget.Position - ray.Origin).Unit * ray.Direction.Magnitude)
+                        return oldNamecall(self, table.unpack(args))
+                    end
+                end
+            elseif Config.SilentRemoteHook and (method == "FireServer" or method == "InvokeServer") then
+                local changed = false
+                local camPos = Camera.CFrame.Position
+                for i, arg in ipairs(args) do
+                    if typeof(arg) == "Vector3" and (arg - camPos).Magnitude < 100 then
+                        args[i] = silentTarget.Position
+                        changed = true
+                    end
+                end
+                if changed then
+                    return oldNamecall(self, table.unpack(args))
+                end
+            end
+        end
+        return oldNamecall(self, ...)
+    end)
+    setreadonly(mt, true)
+end
+
+-- ================= Colors refresh =================
+local function refreshColors()
+    for _, data in pairs(espData) do
+        if data.Highlight then
+            data.Highlight.FillColor = Config.ColorChams
+            data.Highlight.OutlineColor = Config.ColorChams
+        end
+        if data.BoxStroke then
+            data.BoxStroke.Color = Config.ColorBox
+            data.BoxStroke.Thickness = Config.BoxThickness
+        end
+        if data.NameLabel then
+            data.NameLabel.TextColor3 = Config.ColorName
+            data.NameLabel.TextSize = Config.TextSize
+        end
+        if data.DistLabel then
+            data.DistLabel.TextColor3 = Config.ColorDist
+            data.DistLabel.TextSize = Config.TextSize - 1
+        end
+        if data.TracerFrame then
+            data.TracerFrame.BackgroundColor3 = Config.ColorTracer
+        end
+        if data.SkeletonFrames then
+            for _, f in ipairs(data.SkeletonFrames) do
+                f.BackgroundColor3 = Config.ColorSkeleton
+            end
+        end
+    end
+    GameLabel.TextColor3 = Config.Accent
+    TGButton.TextColor3 = Config.Accent
+    fs.Color = Config.Accent
+    if flyUpBtn then flyUpBtn.TextColor3 = Config.Accent end
+    if flyDownBtn then flyDownBtn.TextColor3 = Config.Accent end
+    hud.BackgroundTransparency = Config.HudTransparency
+    GameLabel.TextSize = Config.HudTextSize
+    FPSLabel.TextSize = Config.HudTextSize
+    PingLabel.TextSize = Config.HudTextSize
+    TGButton.TextSize = Config.HudTextSize - 2
+    hud.Position = UDim2.fromOffset(Config.HudX, Config.HudY)
+end
+
+-- ================= Rayfield Gen2 Window =================
+local Window = Rayfield:CreateWindow({
+    Name = "DeepSeek Hub | t.me/HaruNakamuraQ",
+    LoadingTitle = "DeepSeek Hub",
+    LoadingSubtitle = "t.me/HaruNakamuraQ",
+    Theme = Config.Theme,
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "DeepSeekHub",
+        FileName = "Config"
+    },
+    KeySystem = false,
+})
+
+-- ================= Tab: ESP =================
+local EspTab = Window:CreateTab({ Name = "ESP", Icon = 4483362458 })
+EspTab:CreateSection("Main")
+EspTab:CreateToggle({ Name = "ESP Enabled", Flag = "ESP_Enabled", CurrentValue = Config.ESP, Callback = function(v) Config.ESP = v end })
+EspTab:CreateToggle({ Name = "Chams (Highlight, separate)", Flag = "ESP_Chams", CurrentValue = Config.Chams, Callback = function(v) Config.Chams = v end })
+EspTab:CreateToggle({ Name = "Boxes", Flag = "ESP_Boxes", CurrentValue = Config.Boxes, Callback = function(v) Config.Boxes = v end })
+EspTab:CreateToggle({ Name = "Tracers", Flag = "ESP_Tracers", CurrentValue = Config.Tracers, Callback = function(v) Config.Tracers = v end })
+EspTab:CreateDropdown({ Name = "Tracer Origin", Flag = "ESP_TracerOrigin", Options = {"Bottom", "Center", "Top"}, CurrentOption = Config.TracerOrigin, Callback = function(option) Config.TracerOrigin = option end })
+EspTab:CreateToggle({ Name = "Skeleton", Flag = "ESP_Skeleton", CurrentValue = Config.Skeleton, Callback = function(v) Config.Skeleton = v end })
+
+EspTab:CreateDivider()
+EspTab:CreateSection("Info")
+EspTab:CreateToggle({ Name = "Names", Flag = "ESP_Names", CurrentValue = Config.Names, Callback = function(v) Config.Names = v end })
+EspTab:CreateToggle({ Name = "Tags", Flag = "ESP_Tags", CurrentValue = Config.Tags, Callback = function(v) Config.Tags = v end })
+EspTab:CreateToggle({ Name = "Distance", Flag = "ESP_Distance", CurrentValue = Config.Distance, Callback = function(v) Config.Distance = v end })
+EspTab:CreateToggle({ Name = "Health Bar", Flag = "ESP_Health", CurrentValue = Config.HealthBar, Callback = function(v) Config.HealthBar = v end })
+
+EspTab:CreateDivider()
+EspTab:CreateSection("Filters")
+EspTab:CreateToggle({ Name = "Team Check", Flag = "ESP_TeamCheck", CurrentValue = Config.TeamCheck, Callback = function(v) Config.TeamCheck = v end })
+EspTab:CreateSlider({ Name = "Max Distance", Flag = "ESP_MaxDist", Range = {100, 5000}, Increment = 100, Suffix = " studs", CurrentValue = Config.MaxDistance, Callback = function(v) Config.MaxDistance = v end })
+
+EspTab:CreateDivider()
+EspTab:CreateSection("Colors & Sizes")
+EspTab:CreateColorPicker({ Name = "Box Color", Flag = "ESP_ColorBox", Color = Config.ColorBox, Callback = function(v) Config.ColorBox = v; refreshColors() end })
+EspTab:CreateColorPicker({ Name = "Chams Color", Flag = "ESP_ColorChams", Color = Config.ColorChams, Callback = function(v) Config.ColorChams = v; refreshColors() end })
+EspTab:CreateColorPicker({ Name = "Tracer Color", Flag = "ESP_ColorTracer", Color = Config.ColorTracer, Callback = function(v) Config.ColorTracer = v; refreshColors() end })
+EspTab:CreateColorPicker({ Name = "Skeleton Color", Flag = "ESP_ColorSkeleton", Color = Config.ColorSkeleton, Callback = function(v) Config.ColorSkeleton = v; refreshColors() end })
+EspTab:CreateColorPicker({ Name = "Name Color", Flag = "ESP_ColorName", Color = Config.ColorName, Callback = function(v) Config.ColorName = v; refreshColors() end })
+EspTab:CreateColorPicker({ Name = "Distance Color", Flag = "ESP_ColorDist", Color = Config.ColorDist, Callback = function(v) Config.ColorDist = v; refreshColors() end })
+EspTab:CreateSlider({ Name = "Box Thickness", Flag = "ESP_BoxThick", Range = {1, 5}, Increment = 0.5, Suffix = " px", CurrentValue = Config.BoxThickness, Callback = function(v) Config.BoxThickness = v; refreshColors() end })
+EspTab:CreateSlider({ Name = "Tracer Thickness", Flag = "ESP_TracerThick", Range = {1, 5}, Increment = 0.5, Suffix = " px", CurrentValue = Config.TracerThickness, Callback = function(v) Config.TracerThickness = v; refreshColors() end })
+EspTab:CreateSlider({ Name = "Skeleton Thickness", Flag = "ESP_SkelThick", Range = {1, 4}, Increment = 0.5, Suffix = " px", CurrentValue = Config.SkeletonThickness, Callback = function(v) Config.SkeletonThickness = v; refreshColors() end })
+EspTab:CreateSlider({ Name = "Text Size", Flag = "ESP_TextSize", Range = {10, 20}, Increment = 1, Suffix = " pt", CurrentValue = Config.TextSize, Callback = function(v) Config.TextSize = v; refreshColors() end })
+
+-- ================= Tab: Aimbot =================
+local AimTab = Window:CreateTab({ Name = "Aimbot", Icon = 4483362458 })
+AimTab:CreateSection("Aimbot / Silent Aim")
+AimTab:CreateToggle({ Name = "Enable Aimbot", Flag = "Aim_Enabled", CurrentValue = Config.Aimbot, Callback = function(v) Config.Aimbot = v end })
+AimTab:CreateDropdown({ Name = "Mode", Flag = "Aim_Mode", Options = {"Camera", "Silent", "Both"}, CurrentOption = Config.AimbotMode, Callback = function(option) Config.AimbotMode = option end })
+AimTab:CreateDropdown({ Name = "Target Part", Flag = "Aim_Part", Options = {"Head", "HumanoidRootPart", "Torso", "UpperTorso", "LowerTorso"}, CurrentOption = Config.AimbotPart, Callback = function(option) Config.AimbotPart = option end })
+AimTab:CreateSlider({ Name = "FOV Radius", Flag = "Aim_FOV", Range = {20, 400}, Increment = 5, Suffix = " px", CurrentValue = Config.AimbotFOV, Callback = function(v)
+    Config.AimbotFOV = v
+    fovCircle.Size = UDim2.fromOffset(v * 2, v * 2)
+end })
+AimTab:CreateSlider({ Name = "Smoothness", Flag = "Aim_Smooth", Range = {1, 20}, Increment = 1, Suffix = "", CurrentValue = Config.AimbotSmooth, Callback = function(v) Config.AimbotSmooth = v end })
+AimTab:CreateToggle({ Name = "Show FOV Circle", Flag = "Aim_ShowFOV", CurrentValue = Config.ShowFOV, Callback = function(v) Config.ShowFOV = v end })
+AimTab:CreateToggle({ Name = "Silent Aim Remote Hook", Flag = "Aim_SilentRemote", CurrentValue = Config.SilentRemoteHook, Callback = function(v) Config.SilentRemoteHook = v end })
+
+-- ================= Tab: Wallbang =================
+local WallTab = Window:CreateTab({ Name = "Wallbang", Icon = 4483362458 })
+WallTab:CreateSection("Wallbang Settings")
+WallTab:CreateToggle({ Name = "Enable Wallbang", Flag = "WB_Enabled", CurrentValue = Config.Wallbang, Callback = function(v)
+    Config.Wallbang = v
+    applyWallbang(v)
+end })
+WallTab:CreateSlider({ Name = "Platform Height", Flag = "WB_Height", Range = {-50, 100}, Increment = 1, Suffix = " studs", CurrentValue = Config.WallbangHeight, Callback = function(v) Config.WallbangHeight = v end })
+WallTab:CreateSlider({ Name = "Wall Transparency", Flag = "WB_Transp", Range = {0, 1}, Increment = 0.05, Suffix = "", CurrentValue = Config.WallbangTransparency, Callback = function(v) Config.WallbangTransparency = v end })
+WallTab:CreateToggle({ Name = "Platform Visible", Flag = "WB_PlatVis", CurrentValue = Config.WallbangPlatformVisible, Callback = function(v) Config.WallbangPlatformVisible = v end })
+
+-- ================= Tab: Hitbox =================
+local HitTab = Window:CreateTab({ Name = "Hitbox", Icon = 4483362458 })
+HitTab:CreateSection("Hitbox Expander")
+HitTab:CreateToggle({ Name = "Enable Hitbox", Flag = "HB_Enabled", CurrentValue = Config.HitboxEnabled, Callback = function(v) Config.HitboxEnabled = v end })
+HitTab:CreateSlider({ Name = "Hitbox Size", Flag = "HB_Size", Range = {2, 30}, Increment = 1, Suffix = " studs", CurrentValue = Config.HitboxSize, Callback = function(v) Config.HitboxSize = v end })
+
+-- ================= Tab: Farm =================
+local FarmTab = Window:CreateTab({ Name = "Farm", Icon = 4483362458 })
+FarmTab:CreateSection("Auto Farm")
+FarmTab:CreateToggle({ Name = "Auto Collect", Flag = "Farm_Collect", CurrentValue = Config.AutoCollect, Callback = function(v) Config.AutoCollect = v; if v then refreshFarmRemotes() end end })
+FarmTab:CreateToggle({ Name = "Auto Sell", Flag = "Farm_Sell", CurrentValue = Config.AutoSell, Callback = function(v) Config.AutoSell = v; if v then refreshFarmRemotes() end end })
+FarmTab:CreateSlider({ Name = "Interval", Flag = "Farm_Interval", Range = {0.2, 5}, Increment = 0.1, Suffix = " s", CurrentValue = Config.FarmInterval, Callback = function(v) Config.FarmInterval = v end })
+FarmTab:CreateButton({ Name = "Refresh Remotes", Callback = function() refreshFarmRemotes() end })
+
+FarmTab:CreateDivider()
+FarmTab:CreateSection("Item ESP")
+FarmTab:CreateToggle({ Name = "Item ESP", Flag = "Farm_ItemESP", CurrentValue = Config.ItemESP, Callback = function(v) Config.ItemESP = v end })
+FarmTab:CreateColorPicker({ Name = "Item Color", Flag = "Farm_ItemColor", Color = Config.ColorItem, Callback = function(v) Config.ColorItem = v end })
+
+-- ================= Tab: Movement =================
+local MoveTab = Window:CreateTab({ Name = "Movement", Icon = 4483362458 })
+MoveTab:CreateSection("Character")
+MoveTab:CreateToggle({ Name = "Custom Speed", Flag = "Move_SpeedOn", CurrentValue = Config.SpeedEnabled, Callback = function(v) Config.SpeedEnabled = v; applySpeed() end })
+MoveTab:CreateSlider({ Name = "Speed Value", Flag = "Move_SpeedVal", Range = {16, 300}, Increment = 2, Suffix = " studs/s", CurrentValue = Config.SpeedValue, Callback = function(v) Config.SpeedValue = v; applySpeed() end })
+MoveTab:CreateToggle({ Name = "Custom Jump", Flag = "Move_JumpOn", CurrentValue = Config.JumpEnabled, Callback = function(v) Config.JumpEnabled = v; applyJump() end })
+MoveTab:CreateSlider({ Name = "Jump Power", Flag = "Move_JumpVal", Range = {50, 500}, Increment = 5, Suffix = "", CurrentValue = Config.JumpValue, Callback = function(v) Config.JumpValue = v; applyJump() end })
+MoveTab:CreateDivider()
+MoveTab:CreateToggle({ Name = "Infinite Jump", Flag = "Move_InfJump", CurrentValue = Config.InfiniteJump, Callback = function(v) Config.InfiniteJump = v end })
+MoveTab:CreateToggle({ Name = "Noclip", Flag = "Move_Noclip", CurrentValue = Config.Noclip, Callback = function(v) Config.Noclip = v; applyNoclip() end })
+MoveTab:CreateDivider()
+MoveTab:CreateToggle({ Name = "Fly (mobile ▲▼)", Flag = "Move_Fly", CurrentValue = Config.Fly, Callback = function(v) Config.Fly = v; setFly(v) end })
+MoveTab:CreateSlider({ Name = "Fly Speed", Flag = "Move_FlySpeed", Range = {10, 200}, Increment = 5, Suffix = " studs/s", CurrentValue = Config.FlySpeed, Callback = function(v) Config.FlySpeed = v end })
+MoveTab:CreateDivider()
+MoveTab:CreateSection("Gravity & Void")
+MoveTab:CreateToggle({ Name = "Custom Gravity", Flag = "Move_GravOn", CurrentValue = Config.GravityEnabled, Callback = function(v) Config.GravityEnabled = v; applyGravity() end })
+MoveTab:CreateSlider({ Name = "Gravity", Flag = "Move_GravVal", Range = {10, 500}, Increment = 5, Suffix = "", CurrentValue = Config.GravityValue, Callback = function(v) Config.GravityValue = v; applyGravity() end })
+MoveTab:CreateToggle({ Name = "Anti-Void", Flag = "Move_AntiVoid", CurrentValue = Config.AntiVoid, Callback = function(v) Config.AntiVoid = v end })
+
+-- ================= Tab: Visual =================
+local VisualTab = Window:CreateTab({ Name = "Visual", Icon = 4483362458 })
+VisualTab:CreateSection("World")
+VisualTab:CreateToggle({ Name = "Fullbright", Flag = "Vis_Fullbright", CurrentValue = Config.Fullbright, Callback = function(v) Config.Fullbright = v; applyFullbright(v) end })
+VisualTab:CreateToggle({ Name = "No Fog", Flag = "Vis_NoFog", CurrentValue = Config.NoFog, Callback = function(v) Config.NoFog = v; applyNoFog(v) end })
+VisualTab:CreateToggle({ Name = "Custom FOV", Flag = "Vis_FOVOn", CurrentValue = Config.FOVEnabled, Callback = function(v) Config.FOVEnabled = v; applyFOV() end })
+VisualTab:CreateSlider({ Name = "FOV Value", Flag = "Vis_FOVVal", Range = {70, 120}, Increment = 1, Suffix = "°", CurrentValue = Config.FOVValue, Callback = function(v) Config.FOVValue = v; applyFOV() end })
+VisualTab:CreateDivider()
+VisualTab:CreateSection("Time")
+VisualTab:CreateToggle({ Name = "Override Time", Flag = "Vis_TimeOn", CurrentValue = Config.TimeEnabled, Callback = function(v) Config.TimeEnabled = v; applyTime() end })
+VisualTab:CreateSlider({ Name = "Time (0-24)", Flag = "Vis_TimeVal", Range = {0, 24}, Increment = 1, Suffix = "h", CurrentValue = Config.TimeValue, Callback = function(v) Config.TimeValue = v; applyTime() end })
+
+-- ================= Tab: Players =================
+local PlayersTab = Window:CreateTab({ Name = "Players", Icon = 4483362458 })
+PlayersTab:CreateSection("Teleport & Spectate")
+local playerNames = {}
+for _, plr in ipairs(Players:GetPlayers()) do
+    if plr ~= LocalPlayer then table.insert(playerNames, plr.Name) end
+end
+local selectedPlayer = playerNames[1] or ""
+
+PlayersTab:CreateDropdown({ Name = "Select Player", Flag = "Plr_Select", Options = playerNames, CurrentOption = selectedPlayer, Callback = function(option) selectedPlayer = option end })
+PlayersTab:CreateButton({ Name = "Teleport to Player", Callback = function() local plr = Players:FindFirstChild(selectedPlayer); if plr then teleportTo(plr) end end })
+PlayersTab:CreateButton({ Name = "Spectate Player", Callback = function() local plr = Players:FindFirstChild(selectedPlayer); if plr then spectate(plr) end end })
+PlayersTab:CreateButton({ Name = "Stop Spectate", Callback = function() stopSpectate() end })
+
+-- ================= Tab: Protection =================
+local ProtTab = Window:CreateTab({ Name = "Protection", Icon = 4483362458 })
+ProtTab:CreateSection("Anti-Cheat")
+ProtTab:CreateButton({
+    Name = "⚡ Apply Bypass",
+    Callback = function()
+        local hk = hookKick()
+        local cnt = disableScripts({"anti", "detect", "guard", "cheat", "protect"})
+        Rayfield:Notify({ Title = "Bypass Applied", Content = (hk and "Kick hook OK" or "Hook N/A") .. " | Scripts off: " .. cnt, Duration = 5 })
+    end,
+})
+ProtTab:CreateToggle({ Name = "🛡 Anti-Kick", Flag = "Prot_AntiKick", CurrentValue = Config.AntiKick, Callback = function(v) Config.AntiKick = v; if v then startAntiKick() end end })
+ProtTab:CreateToggle({ Name = "⏱ Anti-AFK", Flag = "Prot_AntiAFK", CurrentValue = Config.AntiAFK, Callback = function(v) Config.AntiAFK = v; if v then startAntiAFK() end end })
+ProtTab:CreateToggle({ Name = "💀 Godmode (local)", Flag = "Prot_Godmode", CurrentValue = Config.Godmode, Callback = function(v) Config.Godmode = v end })
+ProtTab:CreateToggle({ Name = "🌀 Anti-Fling", Flag = "Prot_AntiFling", CurrentValue = Config.AntiFling, Callback = function(v) Config.AntiFling = v end })
+ProtTab:CreateButton({
+    Name = "🔒 Anti-Ban (disable local scripts)",
+    Callback = function()
+        local cnt = disableScripts({"ban", "report", "log", "flag"})
+        Rayfield:Notify({ Title = "Anti-Ban", Content = "Disabled " .. cnt .. " local scripts", Duration = 5 })
+    end,
+})
+
+-- ================= Tab: UI =================
+local UITab = Window:CreateTab({ Name = "UI", Icon = 4483362458 })
+UITab:CreateSection("Rayfield Theme")
+UITab:CreateDropdown({
+    Name = "Theme",
+    Flag = "UI_Theme",
+    Options = {"Default", "Dark", "Light", "Ocean", "Amethyst", "Rose", "Serenity", "Mint", "Sakura", "Heliotrope", "Midnight", "Sunset", "Forest"},
+    CurrentOption = Config.Theme,
+    Callback = function(option)
+        Config.Theme = option
+        local attempts = {
+            function() Rayfield:SetTheme(option) end,
+            function() Rayfield:ChangeTheme(option) end,
+            function() Window:SetTheme(option) end,
+            function() Window:ChangeTheme(option) end,
+        }
+        local success = false
+        for _, fn in ipairs(attempts) do
+            local ok = pcall(fn)
+            if ok then success = true break end
+        end
+        if not success then
+            pcall(function()
+                Rayfield:Notify({ Title = "Theme", Content = "Тема не поддерживается API — используй ⚙️ в меню Rayfield", Duration = 4 })
+            end)
+        end
+    end,
+})
+UITab:CreateColorPicker({ Name = "Accent Color", Flag = "UI_Accent", Color = Config.Accent, Callback = function(v) Config.Accent = v; refreshColors() end })
+
+UITab:CreateDivider()
+UITab:CreateSection("HUD")
+UITab:CreateSlider({ Name = "HUD Transparency", Flag = "UI_HudTrans", Range = {0, 1}, Increment = 0.05, Suffix = "", CurrentValue = Config.HudTransparency, Callback = function(v) Config.HudTransparency = v; refreshColors() end })
+UITab:CreateSlider({ Name = "HUD Text Size", Flag = "UI_HudText", Range = {10, 18}, Increment = 1, Suffix = " pt", CurrentValue = Config.HudTextSize, Callback = function(v) Config.HudTextSize = v; refreshColors() end })
+UITab:CreateSlider({ Name = "HUD X", Flag = "UI_HudX", Range = {0, 500}, Increment = 5, Suffix = " px", CurrentValue = Config.HudX, Callback = function(v) Config.HudX = v; refreshColors() end })
+UITab:CreateSlider({ Name = "HUD Y", Flag = "UI_HudY", Range = {0, 300}, Increment = 5, Suffix = " px", CurrentValue = Config.HudY, Callback = function(v) Config.HudY = v; refreshColors() end })
+UITab:CreateToggle({ Name = "Show Game Name", Flag = "UI_ShowGame", CurrentValue = Config.ShowGame, Callback = function(v) Config.ShowGame = v; GameLabel.Visible = v end })
+UITab:CreateToggle({ Name = "Show FPS", Flag = "UI_ShowFPS", CurrentValue = Config.ShowFPS, Callback = function(v) Config.ShowFPS = v; FPSLabel.Visible = v end })
+UITab:CreateToggle({ Name = "Show Ping", Flag = "UI_ShowPing", CurrentValue = Config.ShowPing, Callback = function(v) Config.ShowPing = v; PingLabel.Visible = v end })
+UITab:CreateToggle({ Name = "Show Telegram", Flag = "UI_ShowTG", CurrentValue = Config.ShowTelegram, Callback = function(v) Config.ShowTelegram = v; TGButton.Visible = v end })
+
+UITab:CreateDivider()
+UITab:CreateSection("Telegram")
+UITab:CreateButton({
+    Name = "📋 Copy Telegram Link",
+    Callback = function()
+        local ok = pcall(function() setclipboard("https://t.me/HaruNakamuraQ") end)
+        Rayfield:Notify({ Title = "Telegram", Content = ok and "Link copied: t.me/HaruNakamuraQ" or "Copy failed", Duration = 3 })
+    end,
+})
+
+-- ================= Tab: Config =================
+local CfgTab = Window:CreateTab({ Name = "Config", Icon = 4483362458 })
+CfgTab:CreateSection("Configuration")
+CfgTab:CreateButton({ Name = "💾 Save Config", Callback = function() pcall(function() Rayfield:SaveConfiguration() end); Rayfield:Notify({Title = "Config", Content = "Saved ✓", Duration = 3}) end })
+CfgTab:CreateButton({ Name = "📂 Load Config", Callback = function() pcall(function() Rayfield:LoadConfiguration() end); Rayfield:Notify({Title = "Config", Content = "Loaded ✓", Duration = 3}) end })
+CfgTab:CreateButton({ Name = "🔄 Reset Character", Callback = function() local char = LocalPlayer.Character; local hum = char and char:FindFirstChildOfClass("Humanoid"); if hum then hum.Health = 0 end end })
+CfgTab:CreateButton({ Name = "📋 Copy JobId", Callback = function() pcall(function() setclipboard(game.JobId) end); Rayfield:Notify({Title = "JobId", Content = game.JobId, Duration = 4}) end })
+CfgTab:CreateButton({ Name = "🔁 Rejoin Server", Callback = function() pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, LocalPlayer) end) end })
+
+-- ================= Init players =================
+for _, plr in ipairs(Players:GetPlayers()) do
+    if plr ~= LocalPlayer then createEspFor(plr) end
+end
+Players.PlayerAdded:Connect(function(plr)
+    if plr ~= LocalPlayer then
+        createEspFor(plr)
+        if not table.find(playerNames, plr.Name) then table.insert(playerNames, plr.Name) end
+    end
+end)
+Players.PlayerRemoving:Connect(function(plr)
+    local d = espData[plr]
+    if d then destroyEsp(d); espData[plr] = nil end
+    for i, name in ipairs(playerNames) do
+        if name == plr.Name then table.remove(playerNames, i) break end
+    end
+end)
+
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    applySpeed()
+    applyJump()
+    applyNoclip()
+    if Config.Fly then setFly(true) end
+    if Config.Wallbang then applyWallbang(true) end
+    applyGravity()
+end)
+
+-- ================= Main Loop =================
+local fps = 0
+local frames = 0
+local lastTick = tick()
+local ping = 0
+
+RunService.RenderStepped:Connect(function()
+    frames += 1
+    if tick() - lastTick >= 1 then
+        fps = frames
+        frames = 0
+        lastTick = tick()
+    end
+
+    -- HUD
+    if Config.HUD then
+        FPSLabel.Text = "FPS: " .. fps
+        PingLabel.Text = "Ping: " .. ping .. " ms"
+        FPSLabel.TextColor3 = fps >= 50 and Color3.fromRGB(120, 255, 170)
+            or fps >= 30 and Color3.fromRGB(255, 220, 90)
+            or Color3.fromRGB(255, 100, 100)
+        PingLabel.TextColor3 = ping <= 80 and Color3.fromRGB(120, 255, 170)
+            or ping <= 150 and Color3.fromRGB(255, 220, 90)
+            or Color3.fromRGB(255, 100, 100)
+    end
+
+    -- ESP
+    updateEsp()
+    updateWallbangPlatform()
+    updateHitboxLoop()
+
+    -- Aimbot
+    if Config.Aimbot then
+        silentTarget = getAimbotTarget()
+        if (Config.AimbotMode == "Camera" or Config.AimbotMode == "Both") and silentTarget then
+            local currentCF = Camera.CFrame
+            local newCF = CFrame.new(currentCF.Position, silentTarget.Position)
+            Camera.CFrame = currentCF:Lerp(newCF, Config.AimbotSmooth / 100)
+        end
+    else
+        silentTarget = nil
+    end
+
+    -- FOV circle
+    if Config.Aimbot and Config.ShowFOV then
+        fovCircle.Visible = true
+        fovCircle.Size = UDim2.fromOffset(Config.AimbotFOV * 2, Config.AimbotFOV * 2)
+    else
+        fovCircle.Visible = false
+    end
+
+    -- Fly
+    if Config.Fly then
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if root and flyBV and flyBG then
+            local cam = Camera
+            local move = Vector3.zero
+            if hum then move = hum.MoveDirection end
+            if move.Magnitude < 0.01 then
+                if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
+            end
+            local vertical = flyVertical
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vertical += 1 end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then vertical -= 1 end
+            local vel = Vector3.new(move.X, vertical, move.Z)
+            if vel.Magnitude > 0.05 then
+                flyBV.Velocity = vel.Unit * Config.FlySpeed
+            else
+                flyBV.Velocity = Vector3.zero
+            end
+            flyBG.CFrame = cam.CFrame
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        pcall(function()
+            ping = math.floor((LocalPlayer:GetNetworkPing() or 0) * 1000 + 0.5)
+        end)
+        task.wait(1)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        pcall(updateItemESP)
+        task.wait(0.5)
+    end
+end)
+
+pcall(function() Rayfield:LoadConfiguration() end)
+
+Rayfield:Notify({
+    Title = "DeepSeek Hub",
+    Content = "t.me/HaruNakamuraQ — loaded ✓ (rejoin if old lines remain)",
+    Duration = 5,
+})
